@@ -158,6 +158,8 @@ async function importBrollClipLocked(params: {
   const raw = assets.filter((item) => item.mediaType === "raw_footage").length;
   const byCategory = { ...(live.counts.byCategory || {}) };
   byCategory.broll = (byCategory.broll || 0) + 1;
+  const countedBroll = Number((live.counts as { broll_added?: number }).broll_added || 0);
+  const rawClips = Number(live.counts.raw_clips || 0) + 1;
   const next: PersonLibraryIndex = {
     ...live,
     updatedAt: new Date().toISOString(),
@@ -165,8 +167,10 @@ async function importBrollClipLocked(params: {
       ...live.counts,
       images,
       raw_footage: raw,
+      raw_clips: rawClips,
+      broll_added: countedBroll + 1,
       byCategory,
-    },
+    } as PersonLibraryIndex["counts"],
     assets,
   };
   await r2PutJson(personKey(params.personSlug), next);
@@ -174,7 +178,7 @@ async function importBrollClipLocked(params: {
   const niche = await r2GetJson<NicheLibraryIndex>(`library/${NICHE_SLUG}/index.json`);
   if (niche) {
     const people = niche.people.map((person) =>
-      person.personSlug === params.personSlug ? { ...person, images, raw_footage: raw } : person
+      person.personSlug === params.personSlug ? { ...person, images, raw_footage: raw, raw_clips: rawClips } : person
     );
     const nicheOut: NicheLibraryIndex = { ...niche, updatedAt: new Date().toISOString(), people };
     await r2PutJson(`library/${NICHE_SLUG}/index.json`, nicheOut);
@@ -196,4 +200,32 @@ async function importBrollClipLocked(params: {
 
   await fs.rm(path.join(config.dataPath, "royal-v2-library-cache.json"), { force: true }).catch(() => undefined);
   return { status: "added", assetId, duration, r2Key };
+}
+
+/** The library list shows raw_clips. Clips imported before that field was updated need it raised once. */
+export async function syncBrollClipCounts(): Promise<{ person: string; personSlug: string; before: number; after: number; added: number }[]> {
+  return locked(async () => {
+    const niche = await r2GetJson<NicheLibraryIndex>(`library/${NICHE_SLUG}/index.json`);
+    if (!niche) throw new Error("Missing royal niche index");
+    const report: { person: string; personSlug: string; before: number; after: number; added: number }[] = [];
+    const people = [...niche.people];
+    for (const slug of Object.keys(BROLL_PEOPLE)) {
+      const live = await r2GetJson<PersonLibraryIndex>(personKey(slug));
+      if (!live) throw new Error(`Missing existing library for ${slug}`);
+      const added = live.assets.filter((asset) => asset.assetId.includes("-broll-")).length;
+      const already = Number((live.counts as { broll_added?: number }).broll_added || 0);
+      const before = Number(live.counts.raw_clips || 0);
+      const after = before + Math.max(0, added - already);
+      if (added !== already) {
+        const counts = { ...live.counts, raw_clips: after, broll_added: added } as PersonLibraryIndex["counts"];
+        await r2PutJson(personKey(slug), { ...live, updatedAt: new Date().toISOString(), counts });
+      }
+      const idx = people.findIndex((person) => person.personSlug === slug);
+      if (idx >= 0) people[idx] = { ...people[idx], raw_clips: after };
+      report.push({ person: BROLL_PEOPLE[slug].person, personSlug: slug, before, after, added });
+    }
+    await r2PutJson(`library/${NICHE_SLUG}/index.json`, { ...niche, updatedAt: new Date().toISOString(), people });
+    await fs.rm(path.join(config.dataPath, "royal-v2-library-cache.json"), { force: true }).catch(() => undefined);
+    return report;
+  });
 }
