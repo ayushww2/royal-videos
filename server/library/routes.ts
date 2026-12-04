@@ -5,6 +5,7 @@ import multer from "multer";
 import os from "node:os";
 import path from "node:path";
 import { r2Configured, r2GetObjectBuffer } from "./r2.js";
+import { backupBrollLibrary, importBrollClip } from "./importBroll.js";
 import {
   collectPersonImages,
   loadNicheLibrary,
@@ -151,7 +152,42 @@ export function registerPublicLibraryRenderRoute(app: Express): void {
   });
 }
 
+const brollUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 80 * 1024 * 1024 } });
+
 export function registerLibraryRoutes(app: Express): void {
+  app.post("/api/media-library/broll-backup", async (_req, res) => {
+    try {
+      if (!r2Configured()) return res.status(503).json({ error: "R2 not configured" });
+      res.json({ ok: true, ...(await backupBrollLibrary()) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/media-library/broll-clip", brollUpload.single("file"), async (req, res) => {
+    try {
+      if (!r2Configured()) return res.status(503).json({ error: "R2 not configured" });
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: "file required" });
+      const result = await importBrollClip({
+        personSlug: String(req.body?.personSlug || ""),
+        filePath: file.path,
+        originalName: String(req.body?.originalName || file.originalname),
+        sourceUrl: req.body?.sourceUrl ? String(req.body.sourceUrl) : undefined,
+        sourceTitle: req.body?.sourceTitle ? String(req.body.sourceTitle) : undefined,
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+      });
+      res.json({ ok: true, bucket: process.env.R2_BUCKET, prefix: `library/royal-family/${req.body?.personSlug}/raw/`, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (req.file?.path) {
+        const fs = await import("node:fs/promises");
+        await fs.rm(req.file.path, { force: true }).catch(() => undefined);
+      }
+    }
+  });
+
   app.get("/api/media-library/asset", async (req: Request, res: Response) => {
     try {
       if (!r2Configured()) return res.status(503).json({ error: "R2 not configured" });
