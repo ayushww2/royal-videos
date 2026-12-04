@@ -5,7 +5,7 @@ import multer from "multer";
 import os from "node:os";
 import path from "node:path";
 import { r2Configured, r2GetObjectBuffer } from "./r2.js";
-import { backupBrollLibrary, importBrollClip } from "./importBroll.js";
+import { backupBrollLibrary, importBrollClip, syncBrollClipCounts } from "./importBroll.js";
 import {
   collectPersonImages,
   loadNicheLibrary,
@@ -159,6 +159,15 @@ export function registerLibraryRoutes(app: Express): void {
     try {
       if (!r2Configured()) return res.status(503).json({ error: "R2 not configured" });
       res.json({ ok: true, ...(await backupBrollLibrary()) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/media-library/broll-sync-counts", async (_req, res) => {
+    try {
+      if (!r2Configured()) return res.status(503).json({ error: "R2 not configured" });
+      res.json({ ok: true, people: await syncBrollClipCounts() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
